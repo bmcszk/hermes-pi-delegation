@@ -47,6 +47,10 @@ from client_ledger import write_entry as _ledger_write
 # as "no changes". Override per call with --timeout, or via PI_WORKER_TIMEOUT_S.
 DEFAULT_TIMEOUT_S = float(os.environ.get("PI_WORKER_TIMEOUT_S", "900"))
 
+# The ready wait prints one progress line per this interval, so a spawn that is
+# still starting up is visible in the report file instead of looking hung.
+READY_WAIT_PROGRESS_S = 30.0
+
 # Best-effort registry of live agents (consumed by pi_manage list/kill).
 REGISTRY_PATH = os.path.join(os.path.expanduser("~"), ".hermes", "logs", "pi-agents.jsonl")
 
@@ -256,10 +260,32 @@ class PiRpcClient:
         )
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
-        self._ready.wait(DEFAULT_TIMEOUT_S)
-        if not self._ready.is_set():
-            self.close()
-            raise RuntimeError("pi RPC did not become ready")
+        self._await_ready()
+
+    def _await_ready(self) -> None:
+        """Wait for the ready frame, naming the wait once per progress interval.
+
+        DEFAULT_TIMEOUT_S stays the hard cap: the interval only slices that same
+        wait, so a pi that never answers is still given up on in time.
+        """
+        started = time.monotonic()
+        deadline = started + DEFAULT_TIMEOUT_S
+        while deadline > time.monotonic():
+            if self._ready.wait(min(READY_WAIT_PROGRESS_S, deadline - time.monotonic())):
+                return
+            if deadline > time.monotonic():
+                self._note_ready_wait(int(time.monotonic() - started))
+        self.close()
+        raise RuntimeError("pi RPC did not become ready")
+
+    @staticmethod
+    def _note_ready_wait(waited_s: int) -> None:
+        """One progress line per interval on stderr, the stream the report file
+        captures for pi's own stderr."""
+        sys.stderr.write(
+            f"[pi] waiting for pi RPC ready: {waited_s}s of {int(DEFAULT_TIMEOUT_S)}s\n"
+        )
+        sys.stderr.flush()
 
     def _read_loop(self) -> None:
         """Consume raw stdout, split on b'\\n' ONLY, enqueue parsed frames."""
@@ -808,26 +834,38 @@ def _client_for(args):
 
 def _open_dispatch(args, client):
     """Start the worker and publish it: running row, launch facts, lane lock."""
+    session_id = args.session_id or "unnamed"
     stale_steer = _steer_file(args.session_id)
     if stale_steer:
         # a fresh dispatch must not inherit a steer message aimed at a dead run
         with contextlib.suppress(OSError):
             os.remove(stale_steer)
-    client.start()
-    agent_dir_value = args.agent_dir or "default"
-    _registry_write(
-        args.session_id or "unnamed",
-        args.model,
-        "running",
-        agent_dir=agent_dir_value,
-    )
+    # Before spawn: the ready wait is long and silent, so the row that makes the
+    # dispatch visible must already be there when it starts.
+    _registry_write(session_id, args.model, "running", agent_dir=args.agent_dir or "default")
+    _spawn_worker(client, session_id, args.model)
     launch_facts = {"cwd": args.cwd, "base": launch_base_git(args.cwd)}
     _registry_patch(
-        args.session_id or "unnamed",
+        session_id,
         os.getpid(),
         **{k: v for k, v in launch_facts.items() if v},
     )
-    lane_lock_acquire(args.session_id or "unnamed", args.cwd, args.model, os.getpid())
+    lane_lock_acquire(session_id, args.cwd, args.model, os.getpid())
+
+
+def _spawn_worker(client, session_id, model):
+    """Spawn the worker; a failed spawn leaves a terminal row, never silence."""
+    try:
+        client.start()
+    except Exception as exc:
+        _registry_write(
+            session_id,
+            model,
+            "spawn_failed",
+            exit_code=1,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise
 
 
 def _drive_dispatch(args, client, intent):
@@ -921,6 +959,7 @@ def _registry_write(
     salvage_patch=None,
     salvage_status=None,
     agent_dir=None,
+    error=None,
 ):
     """Record one registry line for this dispatch. Best-effort."""
     return _ledger_write(
@@ -935,6 +974,7 @@ def _registry_write(
         salvage_patch=salvage_patch,
         salvage_status=salvage_status,
         agent_dir=agent_dir,
+        error=error,
     )
 
 
