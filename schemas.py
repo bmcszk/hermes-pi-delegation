@@ -34,9 +34,10 @@ LAUNCH_PARAMS = {
     "create_anchor": {
         "type": "boolean",
         "description": (
-            "require_edit paths that do not exist get created as append-only lane-log "
-            "anchors (header: '## <slug> lane log (append-only)') instead of failing "
-            "preflight"
+            "require_edit paths that do not exist get created instead of failing "
+            "preflight: .md/.log/.txt get the append-only lane-log header "
+            "('## <slug> lane log (append-only)'), every other suffix is created empty so "
+            "data deliverables stay parseable; missing parent dirs are created too"
         ),
     },
     "worker_type": {

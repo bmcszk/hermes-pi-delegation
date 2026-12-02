@@ -841,3 +841,85 @@ def test_unset_model_warning_still_names_deployment_default(tmp_path):
         w.endswith("defaultModel (dflt)") and w.startswith("preflight warn: no model passed")
         for w in result.get("warnings") or []
     ), result.get("warnings")
+
+
+def _anchor_launch(tmp_path, anchor_rel, create_anchor):
+    """Launch once for a fresh project whose single require_edit path is missing."""
+    proj = _marked_project(str(tmp_path / "proj"), anchor=None)
+    result = _launch(
+        {
+            "worker_type": "coder",
+            "model": "m",
+            "skills": [],
+            "contract_path": os.path.join(proj, "contract.md"),
+            "cwd": proj,
+            "epic_id": "epicAnchorShape",
+            "require_edit": [os.path.join(proj, anchor_rel)],
+            "create_anchor": create_anchor,
+        }
+    )
+    return proj, result
+
+
+def test_create_anchor_keeps_data_target_empty(tmp_path):
+    # given a json deliverable that does not exist yet
+    proj, result = _anchor_launch(tmp_path, "report.json", True)
+
+    # when the preflight seeds the anchor
+    assert "error" not in result, result
+
+    # then the data-shaped file is created EMPTY: a lane-log header would make
+    # every later json.load raise
+    path = os.path.join(proj, "report.json")
+    with open(path) as f:
+        content = f.read()
+    assert content == "", repr(content)
+
+
+def test_create_anchor_creates_missing_parent_dirs(tmp_path):
+    # given a lane-log anchor whose parent directories do not exist
+    proj, result = _anchor_launch(tmp_path, os.path.join("lane", "deep", "notes.md"), True)
+
+    # when the preflight seeds it
+    assert "error" not in result, result
+
+    # then the parents exist and the lane-log target carries the header
+    path = os.path.join(proj, "lane", "deep", "notes.md")
+    with open(path) as f:
+        assert f.readline().strip() == "## notes lane log (append-only)"
+
+
+def test_create_anchor_leaves_existing_file_untouched(tmp_path):
+    # given an existing data deliverable with content
+    proj = _marked_project(str(tmp_path / "proj"), anchor=None)
+    target = os.path.join(proj, "data.json")
+    with open(target, "w") as f:
+        f.write('{"kept": true}\n')
+
+    # when the launch passes the same path with create_anchor
+    result = _launch(
+        {
+            "worker_type": "coder",
+            "model": "m",
+            "skills": [],
+            "contract_path": os.path.join(proj, "contract.md"),
+            "cwd": proj,
+            "epic_id": "epicAnchorExisting",
+            "require_edit": [target],
+            "create_anchor": True,
+        }
+    )
+
+    # then nothing is rewritten
+    assert "error" not in result, result
+    with open(target) as f:
+        assert f.read() == '{"kept": true}\n'
+
+
+def test_create_anchor_false_still_fails_on_missing_target(tmp_path):
+    # given create_anchor is off and the target is missing
+    proj, result = _anchor_launch(tmp_path, "report.json", False)
+
+    # then the exists-check failure is unchanged
+    assert "require_edit anchors - missing" in result.get("error", ""), result
+    assert not os.path.exists(os.path.join(proj, "report.json"))
