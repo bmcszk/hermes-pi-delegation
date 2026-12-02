@@ -57,12 +57,15 @@ def write_entry(
     salvage_patch=None,
     salvage_status=None,
     agent_dir=None,
+    error=None,
 ):
     """Append/update the agent registry line. Never raises, never blocks dispatch.
 
     salvage_patch/salvage_status: the terminal worktree snapshot fields written
     by salvage_snapshot on terminal-not-done exits (None = clean tree).
     agent_dir: the resolved --agent-dir value, or "default" when none passed.
+    error: the failure text of a terminal row that died without a verdict
+    (spawn_failed), so the cause survives in the ledger.
     """
     try:
         now = datetime.datetime.now().isoformat()
@@ -86,7 +89,9 @@ def write_entry(
             entry["salvage_status"] = salvage_status
         if agent_dir is not None:
             entry["agent_dir"] = agent_dir
-        if status in ("done", "error", "killed", "timeout"):
+        if error is not None:
+            entry["error"] = error
+        if status in ("done", "error", "killed", "timeout", "spawn_failed"):
             entry["finished"] = now
             replace_running(ledger_path, session_id, entry)
         else:

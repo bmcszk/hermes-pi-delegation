@@ -525,6 +525,15 @@ echo '{"type":"ready"}'
 exec sleep 5
 """
 
+# Same as FAKE_PI_SH, plus a stamp the moment the prompt frame lands: the running
+# row is written BEFORE the spawn, so only the prompt proves the run is driving.
+FAKE_PI_PROMPT_STAMP_SH = """#!/bin/sh
+echo '{"type":"ready"}'
+read prompt
+printf '%s\\n' "$prompt" > "$HOME/prompt-seen"
+exec sleep 5
+"""
+
 
 class TestMainExitCode:
     """main() end to end: the process return value and the registry's terminal exit_code."""
@@ -570,11 +579,16 @@ class TestMainExitCode:
         return None
 
     def test_sigterm_midrun_registry_carries_143(self, tmp_path):
-        # given a client child blocked waiting for an agent_end that never comes
-        argv, env, registry = self._child(tmp_path)
+        # given a client child whose pi stamps the shell prompt frame it receives
+        argv, env, registry = self._child(tmp_path, fake_pi_sh=FAKE_PI_PROMPT_STAMP_SH)
         proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         assert self._wait_for(lambda: registry.exists() and "running" in registry.read_text()), (
             "child never wrote its running line"
+        )
+        # the running row lands before the spawn now, so the driving phase is the
+        # moment the prompt reaches pi
+        assert self._wait_for(lambda: (tmp_path / "prompt-seen").exists()), (
+            "child never reached the prompt phase"
         )
 
         # when the parent SIGTERMs the child mid-run
@@ -771,3 +785,109 @@ class TestHeartbeatBudget:
 
         # then the stamp lands (the first tick also created the dir itself)
         assert hb_path.exists(), "second tick was silently dropped"
+
+
+NEVER_READY_LINE = (
+    b'{"type":"message_update","role":"user","content":[{"type":"text","text":"x"}]}\n'
+)
+
+
+def _registry_rows(path: Path) -> list[dict]:
+    """Parsed registry rows at path; an absent ledger has none."""
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+
+class TestSpawnVisibility:
+    """The ready wait is long and silent: the running row and progress notes must
+    exist while it runs, and a failed spawn must leave a terminal row."""
+
+    SESSION = "sess-spawn"
+
+    def _install(self, tmp_path, monkeypatch, factory):
+        import pi_rpc_client as mod
+
+        monkeypatch.setattr(mod, "REGISTRY_PATH", str(tmp_path / "pi-agents.jsonl"))
+        monkeypatch.setattr(mod, "DEFAULT_TIMEOUT_S", 0.6)
+        # raising=False: the progress interval is the contract under test, so its
+        # absence must surface as a failed assertion here, not a setup error
+        monkeypatch.setattr(mod, "READY_WAIT_PROGRESS_S", 0.1, raising=False)
+        real_init = mod.PiRpcClient.__init__
+
+        def fake_init(self, *a, **kw):
+            kw["proc_factory"] = factory
+            real_init(self, *a, **kw)
+
+        monkeypatch.setattr(mod.PiRpcClient, "__init__", fake_init)
+        return mod
+
+    def _main(self, mod, *extra):
+        return mod.main(
+            [
+                "--session-id",
+                self.SESSION,
+                "--model",
+                "m",
+                "--prompt",
+                "p",
+                "--timeout",
+                "30",
+                *extra,
+            ]
+        )
+
+    def test_running_row_and_progress_notes_land_during_the_wait(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # given a pi process that is spawned but never sends the ready frame
+        at_spawn: dict = {}
+
+        def factory(argv, **kwargs):
+            at_spawn["rows"] = _registry_rows(tmp_path / "pi-agents.jsonl")
+            return FakePiRpcProc([NEVER_READY_LINE])
+
+        mod = self._install(tmp_path, monkeypatch, factory)
+
+        # when the dispatch waits for readiness and gives up
+        with pytest.raises(RuntimeError, match="did not become ready"):
+            self._main(mod)
+
+        # then the running row was already visible when start() began its wait
+        assert [r.get("status") for r in at_spawn["rows"]] == ["running"], at_spawn
+
+        # and the silent wait named itself once per progress interval on stderr
+        err = capsys.readouterr().err
+        notes = [ln for ln in err.splitlines() if "waiting for pi RPC ready" in ln]
+        assert len(notes) >= 2, err
+
+    def test_failed_spawn_leaves_one_terminal_row(self, tmp_path, monkeypatch):
+        # given a spawn that never becomes ready
+        mod = self._install(
+            tmp_path, monkeypatch, lambda argv, **kw: FakePiRpcProc([NEVER_READY_LINE])
+        )
+
+        # when the dispatch fails at spawn
+        with pytest.raises(RuntimeError, match="did not become ready"):
+            self._main(mod)
+
+        # then one terminal row records the failure, not a dangling running row
+        rows = _registry_rows(tmp_path / "pi-agents.jsonl")
+        assert [r["status"] for r in rows] == ["spawn_failed"], rows
+        assert rows[0]["exit_code"] == 1, rows
+        assert "did not become ready" in rows[0]["error"], rows
+
+    def test_ready_spawn_keeps_the_end_state(self, tmp_path, monkeypatch):
+        # given a pi process that becomes ready and runs one clean turn
+        mod = self._install(
+            tmp_path, monkeypatch, lambda argv, **kw: FakePiRpcProc(scripted_lines("ok"))
+        )
+
+        # when the dispatch completes with the gate off
+        rc = self._main(mod, "--min-tool-calls", "0")
+
+        # then the row still ends as the single done row, with no failure field
+        assert rc == 0, rc
+        rows = _registry_rows(tmp_path / "pi-agents.jsonl")
+        assert [r["status"] for r in rows] == ["done"], rows
+        assert "error" not in rows[0], rows

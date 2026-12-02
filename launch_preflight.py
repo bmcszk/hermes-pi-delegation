@@ -11,6 +11,10 @@ import os
 from . import plugin_runtime as runtime
 from .plugin_constants import _UNSET
 
+# Lane logs are the anchor shape that carries a header; every other suffix is a
+# data deliverable whose readers parse the file and break on prose.
+_LANE_LOG_SUFFIXES = (".md", ".log", ".txt")
+
 
 def preflight(
     cwd,
@@ -60,7 +64,7 @@ def _check_contract(failures, contract_path):
 
 
 def _check_anchors(failures, cwd, require_edit, create_anchor):
-    """require_edit targets must exist, or be created as append-only anchors."""
+    """require_edit targets must exist, or be created in the shape they are read as."""
     if not require_edit:
         return
     targets = [require_edit] if isinstance(require_edit, str) else list(require_edit)
@@ -72,16 +76,27 @@ def _check_anchors(failures, cwd, require_edit, create_anchor):
         if os.path.exists(anchored):
             continue
         if create_anchor:
-            try:
-                with open(anchored, "w") as f:
-                    f.write(anchor_header(anchored) + "\n")
-            except OSError as exc:
-                failures.append(f"require_edit anchors - cannot create {anchor}: {exc}")
+            _seed_anchor(failures, anchor, anchored)
         else:
             failures.append(
                 f"require_edit anchors - missing: {anchored} "
                 "(exists-check; create_anchor=true to create it)"
             )
+
+
+def _seed_anchor(failures, anchor, anchored):
+    """Create one missing anchor: lane logs get the header, data files stay empty."""
+    header = anchor_header(anchored) + "\n" if _is_lane_log(anchored) else ""
+    try:
+        os.makedirs(os.path.dirname(anchored) or ".", exist_ok=True)
+        with open(anchored, "w") as f:
+            f.write(header)
+    except OSError as exc:
+        failures.append(f"require_edit anchors - cannot create {anchor}: {exc}")
+
+
+def _is_lane_log(anchored):
+    return anchored.lower().endswith(_LANE_LOG_SUFFIXES)
 
 
 def _check_skills(failures, resolved_skills):
