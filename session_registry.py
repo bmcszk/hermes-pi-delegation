@@ -60,6 +60,21 @@ def repair_entries(path=None):
     return {"kept": len(rows), "quarantined": len(torn), "corrupt_path": corrupt_path}
 
 
+def reconcile_entries(path=None):
+    """Heal the ledger before a read: orphan dead runs, drop torn lines.
+
+    Returns the one-line report a list surfaces, so a healed ledger is visible
+    instead of silently different. Best-effort: a failed reconcile is a skipped
+    heal, never a failed read.
+    """
+    path = path or runtime.registry_path()
+    try:
+        repaired, dropped = registry_log.reconcile_dead_pids(path, pid_alive=pid_alive)
+    except Exception:
+        return None
+    return f"reconciled: {repaired} orphaned rows, {dropped} torn lines dropped"
+
+
 def update_entry(session_id, pid, **fields):
     """Read-modify-write the registry line matching session+pid. Best-effort."""
     try:
