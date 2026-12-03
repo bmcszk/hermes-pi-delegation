@@ -79,6 +79,7 @@ _last_registry_warning = None
 _pi_launch_impl = launch_dispatch.pi_launch_impl
 _pi_manage_impl = manage_actions.pi_manage_impl
 _read_registry = session_registry.read_entries
+_reconcile_registry = session_registry.reconcile_entries
 _registry_repair = session_registry.repair_entries
 _registry_update = session_registry.update_entry
 _record_pending_dispatch = session_registry.record_pending_dispatch
@@ -117,6 +118,7 @@ __all__ = [
     "_pi_manage_impl",
     "_plugin_health",
     "_read_registry",
+    "_reconcile_registry",
     "_record_pending_dispatch",
     "_registry_repair",
     "_registry_update",

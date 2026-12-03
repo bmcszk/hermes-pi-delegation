@@ -55,6 +55,10 @@ def registry_update(session_id, pid, **fields):
     return _package()._registry_update(session_id, pid, **fields)
 
 
+def reconcile_registry():
+    return _package()._reconcile_registry()
+
+
 def set_registry_warning(text):
     _package()._last_registry_warning = text
 

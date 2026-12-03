@@ -42,6 +42,8 @@ from client_ledger import (
 )
 from client_ledger import patch_running as _ledger_patch
 from client_ledger import write_entry as _ledger_write
+from client_stdin import SEND_TIMEOUT_S
+from client_stdin import write_frame as _write_stdin
 
 # 120 s was too short: real sweep contracts were killed mid-run and reported
 # as "no changes". Override per call with --timeout, or via PI_WORKER_TIMEOUT_S.
@@ -332,8 +334,7 @@ class PiRpcClient:
             assert self.proc is not None
             stdin = self.proc.stdin
             assert stdin is not None
-            stdin.write(json.dumps(frame).encode("utf-8") + b"\n")
-            stdin.flush()
+            _write_stdin(stdin, json.dumps(frame).encode("utf-8") + b"\n", SEND_TIMEOUT_S)
 
     def _drain_steer(self) -> None:
         """Inject one pi_manage-steered message into the live run.
