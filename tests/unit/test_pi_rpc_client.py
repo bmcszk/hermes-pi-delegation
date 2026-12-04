@@ -257,6 +257,47 @@ class TestLaunchFlags:
         assert "-t" not in captured["argv"] and "--tools" not in captured["argv"]
 
 
+class TestWorkerAutoApprove:
+    """Headless workers never prompt: a deferred ask would stall the run forever."""
+
+    def _argv_for(self, client_kw):
+        captured: dict = {}
+
+        def factory(argv, **kwargs):
+            captured["argv"] = argv
+            return FakePiRpcProc(scripted_lines("x"))
+
+        c = PiRpcClient(cwd="/tmp/fakecwd", proc_factory=factory, **client_kw)  # type: ignore[arg-type]
+        c.start()
+        return captured["argv"]
+
+    def test_auto_approve_follows_mode_rpc(self):
+        # given a plain worker launch
+        # when the client builds its argv
+        argv = self._argv_for({"model": "m"})
+
+        # then --auto-approve rides directly after --mode rpc, exactly once
+        assert argv.count("--auto-approve") == 1, argv
+        assert argv.index("--auto-approve") == argv.index("--mode") + 2, argv
+
+    def test_flag_stays_single_on_a_flag_heavy_launch(self):
+        # given a launch carrying model, codemode, thinking and skill flags
+        # when the client builds its argv
+        argv = self._argv_for(
+            {
+                "model": "m",
+                "codemode": True,
+                "thinking": "high",
+                "skills": ["/skills/a", "/skills/b"],
+                "no_session": True,
+            }
+        )
+
+        # then the permission flag is not duplicated or dropped by them
+        assert argv.count("--auto-approve") == 1, argv
+        assert argv[argv.index("--mode") + 2] == "--auto-approve", argv
+
+
 class TestSteerFollowUpAbort:
     def test_control_frames(self):
         client, fake = make_client(scripted_lines("x"))

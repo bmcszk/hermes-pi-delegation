@@ -45,6 +45,9 @@ from client_ledger import write_entry as _ledger_write
 from client_stdin import SEND_TIMEOUT_S
 from client_stdin import write_frame as _write_stdin
 
+# Headless workers must never prompt on a deferred ask; the chain's denies stand.
+WORKER_AUTO_APPROVE = "--auto-approve"
+
 # 120 s was too short: real sweep contracts were killed mid-run and reported
 # as "no changes". Override per call with --timeout, or via PI_WORKER_TIMEOUT_S.
 DEFAULT_TIMEOUT_S = float(os.environ.get("PI_WORKER_TIMEOUT_S", "900"))
@@ -56,10 +59,9 @@ READY_WAIT_PROGRESS_S = 30.0
 # Best-effort registry of live agents (consumed by pi_manage list/kill).
 REGISTRY_PATH = os.path.join(os.path.expanduser("~"), ".hermes", "logs", "pi-agents.jsonl")
 
-# Per-frame idle budget only guards against a SILENT worker. A hung tool that
-# still trickles progress frames resets it forever (2026-10-31: a runaway
-# regex heredoc burned one core at 100% for 2 days). WALL_TIMEOUT_S is the
-# hard ceiling on one dispatch regardless of frame traffic.
+# Per-frame idle budget only guards a SILENT worker: a hung tool that trickles
+# progress resets it forever (2026-10-31: a runaway regex heredoc burned one core
+# at 100% for 2 days). WALL_TIMEOUT_S caps one dispatch regardless of traffic.
 WALL_TIMEOUT_S = float(os.environ.get("PI_WORKER_WALL_TIMEOUT_S", "3600"))
 
 # Transcript discovery floor: sessions created before the client started are
@@ -224,7 +226,7 @@ class PiRpcClient:
     def start(self) -> None:
         """Spawn the pi process and wait for readiness."""
         pi_bin = _find_pi_binary()
-        argv = [pi_bin, "--mode", "rpc"]
+        argv = [pi_bin, "--mode", "rpc", WORKER_AUTO_APPROVE]
         if self.model:
             argv += ["--model", self.model]
         if self.session_id:
