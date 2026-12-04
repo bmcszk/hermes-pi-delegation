@@ -260,6 +260,15 @@ class TestLaunchFlags:
         assert "-t" not in captured["argv"] and "--tools" not in captured["argv"]
 
 
+def permission_agent_dir(parent: Path) -> str:
+    """Agent dir whose settings install the permission-system extension."""
+    agent_dir = parent / "permission-agent"
+    agent_dir.mkdir()
+    settings = {"packages": ["npm:@gotgenes/pi-permission-system"]}
+    (agent_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return str(agent_dir)
+
+
 class TestWorkerAutoApprove:
     """Headless workers never prompt: a deferred ask would stall the run forever."""
 
@@ -274,17 +283,21 @@ class TestWorkerAutoApprove:
         c.start()
         return captured["argv"]
 
-    def test_auto_approve_follows_mode_rpc(self):
-        # given a plain worker launch
+    def test_auto_approve_follows_mode_rpc(self, tmp_path):
+        # given a plain worker launch on an agent dir with the permission extension
+        agent_dir = permission_agent_dir(tmp_path)
+
         # when the client builds its argv
-        argv = self._argv_for({"model": "m"})
+        argv = self._argv_for({"model": "m", "agent_dir": agent_dir})
 
         # then --auto-approve rides directly after --mode rpc, exactly once
         assert argv.count("--auto-approve") == 1, argv
         assert argv.index("--auto-approve") == argv.index("--mode") + 2, argv
 
-    def test_flag_stays_single_on_a_flag_heavy_launch(self):
+    def test_flag_stays_single_on_a_flag_heavy_launch(self, tmp_path):
         # given a launch carrying model, codemode, thinking and skill flags
+        agent_dir = permission_agent_dir(tmp_path)
+
         # when the client builds its argv
         argv = self._argv_for(
             {
@@ -293,12 +306,25 @@ class TestWorkerAutoApprove:
                 "thinking": "high",
                 "skills": ["/skills/a", "/skills/b"],
                 "no_session": True,
+                "agent_dir": agent_dir,
             }
         )
 
         # then the permission flag is not duplicated or dropped by them
         assert argv.count("--auto-approve") == 1, argv
         assert argv[argv.index("--mode") + 2] == "--auto-approve", argv
+
+    def test_agent_dir_without_the_extension_omits_the_flag(self, tmp_path):
+        # given a bare agent dir whose settings never mention the extension
+        agent_dir = tmp_path / "bare-agent"
+        agent_dir.mkdir()
+        (agent_dir / "settings.json").write_text(json.dumps({"packages": []}), encoding="utf-8")
+
+        # when the client builds its argv
+        argv = self._argv_for({"model": "m", "agent_dir": str(agent_dir)})
+
+        # then pi is spawned without a flag it never registered
+        assert "--auto-approve" not in argv, argv
 
 
 class TestSteerFollowUpAbort:

@@ -42,6 +42,7 @@ from client_ledger import (
 )
 from client_ledger import patch_running as _ledger_patch
 from client_ledger import write_entry as _ledger_write
+from client_permissions import permission_flags
 from client_stdin import SEND_TIMEOUT_S
 from client_stdin import write_frame as _write_stdin
 
@@ -223,8 +224,8 @@ class PiRpcClient:
     def start(self) -> None:
         """Spawn the pi process and wait for readiness."""
         pi_bin = _find_pi_binary()
-        # Headless workers must never prompt on a deferred ask; the chain's denies stand.
-        argv = [pi_bin, "--mode", "rpc", "--auto-approve"]
+        # --auto-approve only when pi-permission-system is enabled: fail toward the flag.
+        argv = [pi_bin, "--mode", "rpc", *permission_flags(self.agent_dir)]
         if self.model:
             argv += ["--model", self.model]
         if self.session_id:
