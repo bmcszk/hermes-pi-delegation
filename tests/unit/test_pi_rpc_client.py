@@ -71,14 +71,17 @@ class FakeStdout:
 class FakePiRpcProc:
     """Fake subprocess: scripted stdout frames, recorded stdin, closeable."""
 
-    def __init__(self, lines: list[bytes]) -> None:
+    def __init__(self, lines: list[bytes], exit_code: int | None = None) -> None:
         self.pid = 424242  # killpg targets a nonexistent group → OSError path
         self.stdin = FakeStdin()
         self.stdout = FakeStdout(lines)
-        self.returncode: int | None = None
+        self.returncode: int | None = exit_code
         self.term_called = False
         self.kill_called = False
         self.wait_calls: list[float | None] = []
+
+    def poll(self) -> int | None:
+        return self.returncode
 
     def terminate(self) -> None:
         self.term_called = True
@@ -932,3 +935,31 @@ class TestSpawnVisibility:
         rows = _registry_rows(tmp_path / "pi-agents.jsonl")
         assert [r["status"] for r in rows] == ["done"], rows
         assert "error" not in rows[0], rows
+
+
+class TestDiedAtSpawn:
+    """A pi that exits at spawn never sends ready: name the cause, do not burn the cap."""
+
+    def test_immediate_exit_names_the_exit_code_without_waiting_out_the_cap(self, monkeypatch):
+        # given a pi process that has already exited with a failure code
+        import pi_rpc_client as mod
+
+        monkeypatch.setattr(mod, "DEFAULT_TIMEOUT_S", 5.0)
+        monkeypatch.setattr(mod, "READY_WAIT_PROGRESS_S", 0.05, raising=False)
+        dead = FakePiRpcProc([], exit_code=1)
+
+        def factory(argv, **kwargs):
+            return dead
+
+        client = PiRpcClient(model="m", cwd="/tmp/fakecwd", proc_factory=factory)
+
+        # when the client waits for readiness
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="pi died at spawn: exit code 1"):
+            client.start()
+        elapsed = time.monotonic() - started
+
+        # then it failed on the first expired slice, not after the 5 s cap
+        assert elapsed < 1.0, elapsed
+        # and the corpse went through the normal close path
+        assert dead.term_called, dead

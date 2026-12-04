@@ -265,28 +265,29 @@ class PiRpcClient:
         self._await_ready()
 
     def _await_ready(self) -> None:
-        """Wait for the ready frame, naming the wait once per progress interval.
-
-        DEFAULT_TIMEOUT_S stays the hard cap: the interval only slices that same
-        wait, so a pi that never answers is still given up on in time.
-        """
+        """Wait for the ready frame, naming the wait once per progress interval."""
         started = time.monotonic()
         deadline = started + DEFAULT_TIMEOUT_S
         while deadline > time.monotonic():
             if self._ready.wait(min(READY_WAIT_PROGRESS_S, deadline - time.monotonic())):
                 return
-            if deadline > time.monotonic():
-                self._note_ready_wait(int(time.monotonic() - started))
+            self._fail_if_pi_died()
+            self._note_ready_wait(int(time.monotonic() - started))
         self.close()
         raise RuntimeError("pi RPC did not become ready")
 
+    def _fail_if_pi_died(self) -> None:
+        """Name the exit at the next slice: a startup failure never sends ready."""
+        exit_code = None if self.proc is None else self.proc.poll()
+        if exit_code is not None:
+            self.close()
+            raise RuntimeError(f"pi died at spawn: exit code {exit_code}")
+
     @staticmethod
     def _note_ready_wait(waited_s: int) -> None:
-        """One progress line per interval on stderr, the stream the report file
-        captures for pi's own stderr."""
-        sys.stderr.write(
-            f"[pi] waiting for pi RPC ready: {waited_s}s of {int(DEFAULT_TIMEOUT_S)}s\n"
-        )
+        """One progress line per slice on stderr: the report file captures it."""
+        line = f"[pi] waiting for pi RPC ready: {waited_s}s of {int(DEFAULT_TIMEOUT_S)}s\n"
+        sys.stderr.write(line)
         sys.stderr.flush()
 
     def _read_loop(self) -> None:
