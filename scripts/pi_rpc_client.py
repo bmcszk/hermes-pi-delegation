@@ -42,6 +42,7 @@ from client_ledger import (
 )
 from client_ledger import patch_running as _ledger_patch
 from client_ledger import write_entry as _ledger_write
+from client_permissions import permission_flags
 from client_stdin import SEND_TIMEOUT_S
 from client_stdin import write_frame as _write_stdin
 
@@ -56,10 +57,9 @@ READY_WAIT_PROGRESS_S = 30.0
 # Best-effort registry of live agents (consumed by pi_manage list/kill).
 REGISTRY_PATH = os.path.join(os.path.expanduser("~"), ".hermes", "logs", "pi-agents.jsonl")
 
-# Per-frame idle budget only guards against a SILENT worker. A hung tool that
-# still trickles progress frames resets it forever (2026-10-31: a runaway
-# regex heredoc burned one core at 100% for 2 days). WALL_TIMEOUT_S is the
-# hard ceiling on one dispatch regardless of frame traffic.
+# Per-frame idle budget only guards a SILENT worker: a hung tool that trickles
+# progress resets it forever (2026-10-31: a runaway regex heredoc burned one core
+# at 100% for 2 days). WALL_TIMEOUT_S caps one dispatch regardless of traffic.
 WALL_TIMEOUT_S = float(os.environ.get("PI_WORKER_WALL_TIMEOUT_S", "3600"))
 
 # Transcript discovery floor: sessions created before the client started are
@@ -224,7 +224,8 @@ class PiRpcClient:
     def start(self) -> None:
         """Spawn the pi process and wait for readiness."""
         pi_bin = _find_pi_binary()
-        argv = [pi_bin, "--mode", "rpc"]
+        # --auto-approve only when pi-permission-system is enabled: fail toward the flag.
+        argv = [pi_bin, "--mode", "rpc", *permission_flags(self.agent_dir)]
         if self.model:
             argv += ["--model", self.model]
         if self.session_id:
@@ -265,28 +266,29 @@ class PiRpcClient:
         self._await_ready()
 
     def _await_ready(self) -> None:
-        """Wait for the ready frame, naming the wait once per progress interval.
-
-        DEFAULT_TIMEOUT_S stays the hard cap: the interval only slices that same
-        wait, so a pi that never answers is still given up on in time.
-        """
+        """Wait for the ready frame, naming the wait once per progress interval."""
         started = time.monotonic()
         deadline = started + DEFAULT_TIMEOUT_S
         while deadline > time.monotonic():
             if self._ready.wait(min(READY_WAIT_PROGRESS_S, deadline - time.monotonic())):
                 return
-            if deadline > time.monotonic():
-                self._note_ready_wait(int(time.monotonic() - started))
+            self._fail_if_pi_died()
+            self._note_ready_wait(int(time.monotonic() - started))
         self.close()
         raise RuntimeError("pi RPC did not become ready")
 
+    def _fail_if_pi_died(self) -> None:
+        """Name the exit at the next slice: a startup failure never sends ready."""
+        exit_code = None if self.proc is None else self.proc.poll()
+        if exit_code is not None:
+            self.close()
+            raise RuntimeError(f"pi died at spawn: exit code {exit_code}")
+
     @staticmethod
     def _note_ready_wait(waited_s: int) -> None:
-        """One progress line per interval on stderr, the stream the report file
-        captures for pi's own stderr."""
-        sys.stderr.write(
-            f"[pi] waiting for pi RPC ready: {waited_s}s of {int(DEFAULT_TIMEOUT_S)}s\n"
-        )
+        """One progress line per slice on stderr: the report file captures it."""
+        line = f"[pi] waiting for pi RPC ready: {waited_s}s of {int(DEFAULT_TIMEOUT_S)}s\n"
+        sys.stderr.write(line)
         sys.stderr.flush()
 
     def _read_loop(self) -> None:

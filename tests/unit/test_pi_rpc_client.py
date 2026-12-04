@@ -71,14 +71,17 @@ class FakeStdout:
 class FakePiRpcProc:
     """Fake subprocess: scripted stdout frames, recorded stdin, closeable."""
 
-    def __init__(self, lines: list[bytes]) -> None:
+    def __init__(self, lines: list[bytes], exit_code: int | None = None) -> None:
         self.pid = 424242  # killpg targets a nonexistent group → OSError path
         self.stdin = FakeStdin()
         self.stdout = FakeStdout(lines)
-        self.returncode: int | None = None
+        self.returncode: int | None = exit_code
         self.term_called = False
         self.kill_called = False
         self.wait_calls: list[float | None] = []
+
+    def poll(self) -> int | None:
+        return self.returncode
 
     def terminate(self) -> None:
         self.term_called = True
@@ -255,6 +258,73 @@ class TestLaunchFlags:
         c.start()
         assert "--model" not in captured["argv"]
         assert "-t" not in captured["argv"] and "--tools" not in captured["argv"]
+
+
+def permission_agent_dir(parent: Path) -> str:
+    """Agent dir whose settings install the permission-system extension."""
+    agent_dir = parent / "permission-agent"
+    agent_dir.mkdir()
+    settings = {"packages": ["npm:@gotgenes/pi-permission-system"]}
+    (agent_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return str(agent_dir)
+
+
+class TestWorkerAutoApprove:
+    """Headless workers never prompt: a deferred ask would stall the run forever."""
+
+    def _argv_for(self, client_kw):
+        captured: dict = {}
+
+        def factory(argv, **kwargs):
+            captured["argv"] = argv
+            return FakePiRpcProc(scripted_lines("x"))
+
+        c = PiRpcClient(cwd="/tmp/fakecwd", proc_factory=factory, **client_kw)  # type: ignore[arg-type]
+        c.start()
+        return captured["argv"]
+
+    def test_auto_approve_follows_mode_rpc(self, tmp_path):
+        # given a plain worker launch on an agent dir with the permission extension
+        agent_dir = permission_agent_dir(tmp_path)
+
+        # when the client builds its argv
+        argv = self._argv_for({"model": "m", "agent_dir": agent_dir})
+
+        # then --auto-approve rides directly after --mode rpc, exactly once
+        assert argv.count("--auto-approve") == 1, argv
+        assert argv.index("--auto-approve") == argv.index("--mode") + 2, argv
+
+    def test_flag_stays_single_on_a_flag_heavy_launch(self, tmp_path):
+        # given a launch carrying model, codemode, thinking and skill flags
+        agent_dir = permission_agent_dir(tmp_path)
+
+        # when the client builds its argv
+        argv = self._argv_for(
+            {
+                "model": "m",
+                "codemode": True,
+                "thinking": "high",
+                "skills": ["/skills/a", "/skills/b"],
+                "no_session": True,
+                "agent_dir": agent_dir,
+            }
+        )
+
+        # then the permission flag is not duplicated or dropped by them
+        assert argv.count("--auto-approve") == 1, argv
+        assert argv[argv.index("--mode") + 2] == "--auto-approve", argv
+
+    def test_agent_dir_without_the_extension_omits_the_flag(self, tmp_path):
+        # given a bare agent dir whose settings never mention the extension
+        agent_dir = tmp_path / "bare-agent"
+        agent_dir.mkdir()
+        (agent_dir / "settings.json").write_text(json.dumps({"packages": []}), encoding="utf-8")
+
+        # when the client builds its argv
+        argv = self._argv_for({"model": "m", "agent_dir": str(agent_dir)})
+
+        # then pi is spawned without a flag it never registered
+        assert "--auto-approve" not in argv, argv
 
 
 class TestSteerFollowUpAbort:
@@ -891,3 +961,31 @@ class TestSpawnVisibility:
         rows = _registry_rows(tmp_path / "pi-agents.jsonl")
         assert [r["status"] for r in rows] == ["done"], rows
         assert "error" not in rows[0], rows
+
+
+class TestDiedAtSpawn:
+    """A pi that exits at spawn never sends ready: name the cause, do not burn the cap."""
+
+    def test_immediate_exit_names_the_exit_code_without_waiting_out_the_cap(self, monkeypatch):
+        # given a pi process that has already exited with a failure code
+        import pi_rpc_client as mod
+
+        monkeypatch.setattr(mod, "DEFAULT_TIMEOUT_S", 5.0)
+        monkeypatch.setattr(mod, "READY_WAIT_PROGRESS_S", 0.05, raising=False)
+        dead = FakePiRpcProc([], exit_code=1)
+
+        def factory(argv, **kwargs):
+            return dead
+
+        client = PiRpcClient(model="m", cwd="/tmp/fakecwd", proc_factory=factory)
+
+        # when the client waits for readiness
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="pi died at spawn: exit code 1"):
+            client.start()
+        elapsed = time.monotonic() - started
+
+        # then it failed on the first expired slice, not after the 5 s cap
+        assert elapsed < 1.0, elapsed
+        # and the corpse went through the normal close path
+        assert dead.term_called, dead

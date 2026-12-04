@@ -93,6 +93,9 @@ run, and the log file is the belt-and-suspenders view over `logs` (log_path).
 command with `mode: "echo-only"`, spawns nothing, and carries no `next` hint —
 nothing was dispatched, so do not wait on the session that answer names.
 
+Workers launch with `--auto-approve`, so a deferred ask never prompts a headless
+run; it is terminal AFTER the authorizer chain, so the chain's denies still stand.
+
 ### `pi_manage`
 
 Registry and process control for running workers.
