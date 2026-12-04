@@ -45,9 +45,6 @@ from client_ledger import write_entry as _ledger_write
 from client_stdin import SEND_TIMEOUT_S
 from client_stdin import write_frame as _write_stdin
 
-# Headless workers must never prompt on a deferred ask; the chain's denies stand.
-WORKER_AUTO_APPROVE = "--auto-approve"
-
 # 120 s was too short: real sweep contracts were killed mid-run and reported
 # as "no changes". Override per call with --timeout, or via PI_WORKER_TIMEOUT_S.
 DEFAULT_TIMEOUT_S = float(os.environ.get("PI_WORKER_TIMEOUT_S", "900"))
@@ -226,7 +223,8 @@ class PiRpcClient:
     def start(self) -> None:
         """Spawn the pi process and wait for readiness."""
         pi_bin = _find_pi_binary()
-        argv = [pi_bin, "--mode", "rpc", WORKER_AUTO_APPROVE]
+        # Headless workers must never prompt on a deferred ask; the chain's denies stand.
+        argv = [pi_bin, "--mode", "rpc", "--auto-approve"]
         if self.model:
             argv += ["--model", self.model]
         if self.session_id:
