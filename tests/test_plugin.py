@@ -45,18 +45,12 @@ def test_pi_launch_standard_coder(monkeypatch):
     legacy = _launch(mode="legacy", skills=[CODING_RULES])
     assert "error" in legacy and "skills" in legacy["error"], legacy
 
-    # the worker agent dir lands on the argv when it exists
-    assert os.path.isdir(p.WORKER_AGENT_DIR), "worker agent dir missing: " + p.WORKER_AGENT_DIR
-    result = _launch(skills=[CODING_RULES])
-    parts = shlex.split(result["command"])
-    assert parts[parts.index("--agent-dir") + 1] == p.WORKER_AGENT_DIR
-
-    # and the launch warns (dropping the flag) when it does not
-    monkeypatch.setattr(p, "WORKER_AGENT_DIR", "/nonexistent/agent-worker")
+    # workers run on pi's default agent dir: parameters only, never --agent-dir
     result = _launch(skills=[CODING_RULES])
     assert "error" not in result, result
-    assert any("pi-subagents" in w or "AGENTS.md" in w for w in result.get("warnings", []))
     assert "--agent-dir" not in shlex.split(result["command"])
+    warnings = result.get("warnings", [])
+    assert not any("pi-subagents" in w or "AGENTS.md" in w for w in warnings), warnings
 
 
 @pytest.mark.parametrize(
@@ -165,6 +159,7 @@ def test_pi_launch_compliance_block_uses_resolved_paths(tmp_path, monkeypatch):
     assert "error" not in result, result
     sp = result["system_prompt"]
     assert "SKILL COMPLIANCE" in sp
+    assert "never delegate" in sp and "spawn subagents" in sp and "hand work off" in sp
     assert os.path.join(str(tmp_path), ".agents/skills", "probe-agents-skill") in sp
     parts = shlex.split(result["command"])
     assert (

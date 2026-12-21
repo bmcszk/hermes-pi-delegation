@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 
+import helpers
 import pytest
 from helpers import (
     CODING_RULES,
@@ -713,8 +714,18 @@ def test_pi_manage_wait_live_client_running_then_sigterm_143():
     tmpdir = tempfile.mkdtemp()
     _registry(tmpdir)
     p.REGISTRY_PATH = os.path.join(tmpdir, ".hermes", "logs", "pi-agents.jsonl")
-    child = _spawn_real_client(tmpdir, "epicReal-coder")
+    prompt_seen = os.path.join(tmpdir, "prompt-seen")
+    original_fake_pi = helpers.FAKE_PI_SH
+    helpers.FAKE_PI_SH = (
+        "#!/bin/sh\n"
+        'echo \'{"type":"ready"}\'\n'
+        "read -r line\n"
+        f"touch '{prompt_seen}'\n"
+        "exec sleep 30\n"
+    )
+    child = None
     try:
+        child = _spawn_real_client(tmpdir, "epicReal-coder")
         deadline = time.time() + 10
         saw_running_row = False
         while time.time() < deadline:
@@ -730,13 +741,29 @@ def test_pi_manage_wait_live_client_running_then_sigterm_143():
         assert running["finished"] is False and running["status"] == "running", running
         assert running["pid"] == child.pid, running
 
+        deadline = time.time() + 10
+        while not os.path.exists(prompt_seen) and time.time() < deadline:
+            time.sleep(0.05)
+        assert os.path.exists(prompt_seen), "client never sent the prompt to pi"
+
         child.terminate()
         assert child.wait(timeout=10) == 143
-        finished = _parse(pi_manage({"action": "wait", "session_id": "epicReal-coder"}))
+        deadline = time.time() + 10
+        finished = None
+        while time.time() < deadline:
+            finished = _parse(pi_manage({"action": "wait", "session_id": "epicReal-coder"}))
+            if (
+                finished["finished"]
+                and finished["status"] == "killed"
+                and finished.get("exit_code") == 143
+            ):
+                break
+            time.sleep(0.05)
         assert finished["finished"] is True, finished
         assert finished["status"] == "killed" and finished["exit_code"] == 143, finished
     finally:
-        if child.poll() is None:
+        helpers.FAKE_PI_SH = original_fake_pi
+        if child is not None and child.poll() is None:
             child.terminate()
             child.wait(timeout=10)
         _cleanup_registry(tmpdir)
