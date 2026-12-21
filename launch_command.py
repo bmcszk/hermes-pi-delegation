@@ -37,7 +37,6 @@ def build_launch_command(plan):
 
 def _client_argv(plan):
     """The client invocation up to its budget flags, plus the system prompt."""
-    agent_dir = runtime.worker_agent_dir()
     parts = [
         "python3",
         plan["client_path"],
@@ -63,19 +62,8 @@ def _client_argv(plan):
     if plan["skills"]:
         system_prompt = compliance_block(plan["skills"])
         parts.extend(["--append-system-prompt", system_prompt])
-    warnings = []
-    # Worker agent dir: excludes npm:pi-subagents (workers must not delegate)
-    # and swaps in a no-delegation AGENTS.md; auth/models come along via
-    # symlink, so model catalogs and providers are unchanged.
-    if os.path.isdir(agent_dir):
-        parts.extend(["--agent-dir", agent_dir])
-    else:
-        warnings.append(
-            f"worker agent dir {agent_dir} missing: pi-subagents NOT disabled and default "
-            "AGENTS.md in effect; run the setup from the pi-delegation skill"
-        )
     parts.extend(_worker_policy_flags(plan["worker_config"]))
-    return parts, system_prompt, warnings
+    return parts, system_prompt, []
 
 
 def _worker_policy_flags(worker_config):
