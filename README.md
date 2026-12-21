@@ -311,12 +311,20 @@ python3 -c 'import __init__ as p; print(p._registry_repair())'
 A fully parseable registry is left untouched (no rewrite, no mtime change), so
 the repair is safe to run as a routine check.
 
-### Worker isolation directory
+### One pi agent dir
 
-Every dispatch points pi at `~/.pi/agent-worker` (`WORKER_AGENT_DIR`). The plugin
-manages that directory: it holds the same providers and auth as `~/.pi/agent`
-but no delegation subagents, plus an `AGENTS.md` that forbids re-delegation.
-Change the constant if you want a different isolation dir.
+Every dispatch runs pi on the default agent dir (`~/.pi/agent`) with parameters
+only: the plugin never passes `--agent-dir` and never modifies that directory.
+Extension changes (packages, permission system, skills, models) apply to workers
+as soon as they land in the default dir. `permission_flags` reads the default
+dir's extension state and passes `--auto-approve` when pi-permission-system is
+installed and enabled there.
+
+No delegation is a system-prompt guard in the injected compliance block
+(`compliance_block`): workers must never delegate, spawn subagents, or hand work
+off. The honest trade-off: this is a prompt/contract guard, not directory
+isolation - worker types with `tools=None` can still see delegation commands,
+but are contract-bound not to use them.
 
 ### Parent git-mutation guard
 

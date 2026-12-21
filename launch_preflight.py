@@ -36,7 +36,7 @@ def preflight(
     failures = []
     warnings = []
     _check_naming(failures, epic_id, task_slug)
-    model_failures, model_warnings = model_check_rows(model, runtime.worker_agent_dir())
+    model_failures, model_warnings = model_check_rows(model, None)
     failures.extend(model_failures)
     warnings.extend(model_warnings)
     _check_contract(failures, contract_path)
@@ -185,13 +185,14 @@ def _check_repo_marker(failures, cwd):
 def model_check_rows(model, agent_dir):
     """(failures, warnings) for the launch model argument against agent_dir."""
     failures, warnings = [], []
+    base = agent_dir or _default_agent_dir()
     known, default, readable = runtime.deployment_models(agent_dir)
     if model:
         if readable and known and model not in known and model != default:
             sample = ", ".join(sorted(known)[:5])
             failures.append(
                 f"model - unknown alias {model!r} for this deployment "
-                f"({agent_dir}); valid ids include: {sample}"
+                f"({base}); valid ids include: {sample}"
             )
         elif not (readable and known):
             warnings.append(
@@ -205,15 +206,22 @@ def model_check_rows(model, agent_dir):
     return failures, warnings
 
 
+def _default_agent_dir():
+    """pi's own default agent dir, resolved now rather than at import."""
+    return os.path.join(os.path.expanduser("~"), ".pi", "agent")
+
+
 def deployment_models(agent_dir):
     """(known_aliases, default_model, readable) from one pi agent dir.
 
-    readable=False when the list cannot be established at all; the caller then
-    degrades to a warning instead of refusing the launch.
+    None resolves pi's default agent dir. readable=False when the list cannot
+    be established at all; the caller then degrades to a warning instead of
+    refusing the launch.
     """
+    base = agent_dir or _default_agent_dir()
     known, default = [], None
     try:
-        with open(os.path.join(agent_dir, "models.json")) as f:
+        with open(os.path.join(base, "models.json")) as f:
             catalog = json.load(f)
         for provider in (catalog.get("providers") or {}).values():
             for entry in (provider or {}).get("models") or []:
@@ -223,7 +231,7 @@ def deployment_models(agent_dir):
     except (OSError, ValueError, AttributeError):
         return [], None, False
     try:
-        with open(os.path.join(agent_dir, "settings.json")) as f:
+        with open(os.path.join(base, "settings.json")) as f:
             default = json.load(f).get("defaultModel")
     except (OSError, ValueError, AttributeError):
         pass
@@ -257,5 +265,7 @@ def compliance_block(skills):
         f"3. SKILL COMPLIANCE: You loaded these skills: {skill_list}. "
         "For EACH skill you MUST: a) READ the full SKILL.md (use read tool on the path) "
         "b) OUTPUT: skill name + 3 binding rules you will follow c) ONLY THEN execute edits. "
+        "4. NO DELEGATION: workers must never delegate, spawn subagents, or hand work off; "
+        "do the work yourself. "
         "VIOLATION = CONTRACT BREACH. Parent verifies via tool trace."
     )
