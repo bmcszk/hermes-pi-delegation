@@ -1,9 +1,9 @@
 """The plugin's runtime seam: configuration read from the package at call time.
 
-The test suite substitutes ``REGISTRY_PATH``, ``WORKER_AGENT_DIR``,
-``WORKER_TIMEOUT_S``, ``time``, ``_LOADED_SHA`` and a few collaborators on the
-package module. Sibling modules resolve those names through the package instead
-of holding a copy, so a substitution on the entry module is seen everywhere.
+The test suite substitutes ``REGISTRY_PATH``, ``WORKER_TIMEOUT_S``, ``time``,
+``_LOADED_SHA`` and a few collaborators on the package module. Sibling modules
+resolve those names through the package instead of holding a copy, so a
+substitution on the entry module is seen everywhere.
 """
 
 import sys
@@ -29,10 +29,6 @@ def registry_path():
 
 def client_path():
     return _package().CLIENT_PATH
-
-
-def worker_agent_dir():
-    return _package().WORKER_AGENT_DIR
 
 
 def worker_timeout_s():

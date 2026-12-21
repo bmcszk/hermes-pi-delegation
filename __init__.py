@@ -65,7 +65,6 @@ REGISTRY_PATH = plugin_constants.REGISTRY_PATH
 TOOLSETS = plugin_constants.TOOLSETS
 GIT_MUTATION_RE = plugin_constants.GIT_MUTATION_RE
 WAIT_CEILING_S = plugin_constants.WAIT_CEILING_S
-WORKER_AGENT_DIR = plugin_constants.WORKER_AGENT_DIR
 WORKER_TIMEOUT_S = plugin_constants.WORKER_TIMEOUT_S
 WORKER_TYPES = plugin_constants.WORKER_TYPES
 LAUNCH_PARAMS = schemas.LAUNCH_PARAMS
@@ -101,7 +100,6 @@ __all__ = [
     "REGISTRY_PATH",
     "TOOLSETS",
     "WAIT_CEILING_S",
-    "WORKER_AGENT_DIR",
     "WORKER_TIMEOUT_S",
     "WORKER_TYPES",
     "_LOADED_SHA",

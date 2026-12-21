@@ -1,7 +1,7 @@
 """Preflight model-alias validation and naming mutual exclusion.
 
-Harness mirrors the deployment: the fake models.json/settings.json live in the
-isolated worker agent dir (autouse fixture from conftest), exactly where
+Harness mirrors the deployment: the fake models.json/settings.json live in
+pi's default agent dir under the isolated HOME (".pi/agent"), exactly where
 `_deployment_models` reads them.
 """
 
@@ -14,9 +14,9 @@ from __init__ import pi_launch
 
 
 def _write_deployment(tmp_path, models, default=None):
-    """Fake deployment list in the isolated worker agent dir."""
-    agent_dir = tmp_path / "agent-worker"
-    agent_dir.mkdir(exist_ok=True)
+    """Fake deployment list in the default pi agent dir."""
+    agent_dir = tmp_path / ".pi" / "agent"
+    agent_dir.mkdir(parents=True, exist_ok=True)
     (agent_dir / "models.json").write_text(
         json.dumps({"providers": {"omni": {"models": [{"id": m} for m in models]}}})
     )
