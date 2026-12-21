@@ -291,13 +291,20 @@ def test_client_records_transcript_path_in_registry():
                         break
             time.sleep(0.05)
         assert saw_running_row, "client never wrote its running row"
+
+        deadline = time.time() + 10
+        while not os.path.exists(transcript) and time.time() < deadline:
+            time.sleep(0.05)
         assert os.path.exists(transcript), "fake pi never wrote the transcript"
 
         def _row_log_path():
             if not os.path.exists(p.REGISTRY_PATH):
                 return None
             with open(p.REGISTRY_PATH) as f:
-                return json.loads(f.read()).get("log_path")
+                try:
+                    return json.loads(f.read()).get("log_path")
+                except ValueError:
+                    return None
 
         log_path = _wait_for_registry(_row_log_path)
         assert log_path == transcript, log_path

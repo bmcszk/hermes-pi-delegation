@@ -181,7 +181,6 @@ def _resolve_skills(skills, cwd):
 
 def _launch_plan(request, session_id, resolved_skills):
     """The resolved facts the command builder needs, in one record."""
-    agent_dir = runtime.worker_agent_dir()
     return {
         "client_path": runtime.client_path(),
         "session_id": session_id,
@@ -197,7 +196,7 @@ def _launch_plan(request, session_id, resolved_skills):
         "timeout_s": request["timeout_s"],
         "wall_timeout_s": request["wall_timeout_s"],
         "require_sentinel": request["require_sentinel"],
-        "agent_dir": agent_dir if os.path.isdir(agent_dir) else "default",
+        "agent_dir": "default",
     }
 
 
