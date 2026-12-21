@@ -687,9 +687,8 @@ def test_preflight_warns_on_same_agent_dir_concurrency(tmp_path, monkeypatch):
         "min_tool_calls": 0,
         "require_edit": os.path.join(proj, "a.go"),
     }
-    # seed a live row with the resolved agent dir (default)
-    # Use the patched WORKER_AGENT_DIR (conftest sets it to a temp dir)
-    agent_dir = p.WORKER_AGENT_DIR if os.path.isdir(p.WORKER_AGENT_DIR) else "default"
+    # every dispatch runs on the default agent dir
+    agent_dir = "default"
     p.REGISTRY_PATH = str(tmp_path / "pi-agents.jsonl")
     with open(p.REGISTRY_PATH, "w") as f:
         f.write(
@@ -830,7 +829,8 @@ def test_explicit_budgets_produce_no_budget_warnings(monkeypatch):
 
 
 def test_unset_model_warning_still_names_deployment_default(tmp_path):
-    agent_dir = tmp_path / "agent-worker"
+    agent_dir = tmp_path / ".pi" / "agent"
+    agent_dir.mkdir(parents=True, exist_ok=True)
     (agent_dir / "models.json").write_text(
         json.dumps({"providers": {"omni": {"models": [{"id": "dflt"}]}}})
     )

@@ -5,9 +5,6 @@ import re
 
 REGISTRY_PATH = os.path.expanduser("~/.hermes/logs/pi-agents.jsonl")
 CLIENT_PATH = os.path.join(os.path.dirname(__file__), "scripts", "pi_rpc_client.py")
-# Isolated pi agent dir for workers: same providers/auth as ~/.pi/agent but
-# without npm:pi-subagents and with a no-delegation AGENTS.md.
-WORKER_AGENT_DIR = os.path.join(os.path.expanduser("~"), ".pi", "agent-worker")
 
 # Worker tool policy. default is a passthrough: no tool/codemode/thinking
 # policy attached. reasoner is read-only. brainer may write docs and task
