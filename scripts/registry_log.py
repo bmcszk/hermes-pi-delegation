@@ -15,13 +15,19 @@ record plus its newline.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import os
+import time
 
 try:
     import fcntl
 except ImportError:  # non-POSIX: no lock, appends stay whole-line
     fcntl = None
+
+INTENT_TTL_S = 24 * 3600
+_PENDING_STATUS = "pending-dispatch"
+_TERMINAL_STATUSES = frozenset({"done", "killed", "timeout", "aborted", "error", "orphaned"})
 
 
 def registry_lock_path(path):
@@ -142,6 +148,82 @@ def _pid_alive(pid):
         return True
     except Exception:
         return False
+
+
+def sweep_stale_intents(path, now_ts=None):
+    """Drop resolved or expired pending-dispatch intent rows; return swept count.
+
+    An intent row is a write-ahead record for a dispatch whose real row has not
+    landed yet; its lifecycle ends when the real row lands or the TTL expires.
+    A pending row goes when the same session has a newer terminal row or when
+    its started stamp is older than INTENT_TTL_S. A missing or unparseable
+    started stamp never expires by TTL, and non-pending rows are never dropped.
+    The rewrite holds the exclusive lock and swaps atomically, mirroring
+    reconcile_dead_pids.
+    """
+    now = time.time() if now_ts is None else now_ts
+    with locked_registry(path):
+        rows, torn = read_registry_lines(path)
+        stale = _stale_intent_indices(rows, now)
+        if not stale:
+            return 0
+        lines = [json.dumps(row) + "\n" for index, row in enumerate(rows) if index not in stale]
+        lines.extend(line + "\n" for line in torn)
+        write_registry_lines(path, lines)
+    return len(stale)
+
+
+def _stale_intent_indices(rows, now):
+    stale = set()
+    for index, row in enumerate(rows):
+        if row.get("status") != _PENDING_STATUS:
+            continue
+        if _intent_superseded(rows, index) or _intent_expired(row, now):
+            stale.add(index)
+    return stale
+
+
+def _intent_superseded(rows, index):
+    intent = rows[index]
+    session = intent.get("session")
+    return any(
+        other_index != index
+        and other.get("session") == session
+        and other.get("status") in _TERMINAL_STATUSES
+        and _is_newer_row(other, other_index, intent, index)
+        for other_index, other in enumerate(rows)
+    )
+
+
+def _intent_expired(row, now):
+    started = _parse_stamp(row.get("started"))
+    return started is not None and now - started > INTENT_TTL_S
+
+
+def _is_newer_row(candidate, candidate_index, intent, intent_index):
+    candidate_stamp = _row_stamp(candidate)
+    intent_stamp = _row_stamp(intent)
+    candidate_time = _parse_stamp(candidate_stamp)
+    intent_time = _parse_stamp(intent_stamp)
+    if candidate_time is not None and intent_time is not None:
+        if candidate_time != intent_time:
+            return candidate_time > intent_time
+    elif candidate_stamp and intent_stamp and candidate_stamp != intent_stamp:
+        return candidate_stamp > intent_stamp
+    return candidate_index > intent_index
+
+
+def _row_stamp(row):
+    return str(row.get("started") or row.get("finished") or "")
+
+
+def _parse_stamp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def append_registry_line(path, line):

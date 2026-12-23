@@ -6,6 +6,7 @@ The reconcile pass runs under the registry lock, marks those rows orphaned, and
 drops torn lines the tolerant parser already ignores.
 """
 
+import datetime
 import json
 import os
 import subprocess
@@ -83,6 +84,212 @@ def test_reconcile_leaves_a_healthy_ledger_alone(tmp_path):
     # then nothing is rewritten
     assert (repaired, dropped) == (0, 0), (repaired, dropped)
     assert os.stat(path).st_mtime_ns == before
+
+
+def _stamp(seconds_ago=0):
+    return (datetime.datetime.now() - datetime.timedelta(seconds=seconds_ago)).isoformat()
+
+
+def test_sweep_drops_intent_superseded_by_newer_terminal_row(tmp_path):
+    # given a fresh intent row whose session later produced a terminal row
+    path = str(tmp_path / "pi-agents.jsonl")
+    intent = {
+        "session": "superseded",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": _stamp(60),
+    }
+    done = {"session": "superseded", "pid": 111, "status": "done", "started": _stamp(30)}
+    _write(path, [intent, done])
+
+    # when
+    swept = registry_log.sweep_stale_intents(path)
+
+    # then
+    assert swept == 1, swept
+    assert _rows(path) == [done], _rows(path)
+
+
+def test_sweep_keeps_fresh_intent_with_no_newer_row(tmp_path):
+    # given a fresh intent row alone on the ledger
+    path = str(tmp_path / "pi-agents.jsonl")
+    fresh = {
+        "session": "fresh",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": _stamp(60),
+    }
+    _write(path, [fresh])
+
+    # when
+    swept = registry_log.sweep_stale_intents(path)
+
+    # then
+    assert swept == 0, swept
+    assert _rows(path) == [fresh], _rows(path)
+
+
+def test_sweep_drops_intent_older_than_ttl_with_no_newer_row(tmp_path):
+    # given an intent row past the TTL and no other row for its session
+    path = str(tmp_path / "pi-agents.jsonl")
+    started = datetime.datetime(2024, 1, 1, 0, 0, 0)
+    now_ts = (started + datetime.timedelta(hours=25)).timestamp()
+    _write(
+        path,
+        [
+            {
+                "session": "expired",
+                "pid": None,
+                "status": "pending-dispatch",
+                "started": started.isoformat(),
+            }
+        ],
+    )
+
+    # when
+    swept = registry_log.sweep_stale_intents(path, now_ts=now_ts)
+
+    # then
+    assert swept == 1, swept
+    assert _rows(path) == [], _rows(path)
+
+
+def test_sweep_keeps_newest_fresh_intent(tmp_path):
+    # given an older terminal row and a fresh intent that is the session's newest
+    path = str(tmp_path / "pi-agents.jsonl")
+    terminal = {"session": "retry", "pid": 111, "status": "done", "started": _stamp(120)}
+    intent = {
+        "session": "retry",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": _stamp(30),
+    }
+    _write(path, [terminal, intent])
+
+    # when
+    swept = registry_log.sweep_stale_intents(path)
+
+    # then
+    assert swept == 0, swept
+    assert _rows(path) == [terminal, intent], _rows(path)
+
+
+def test_sweep_keeps_intent_with_missing_or_unparseable_started(tmp_path):
+    # given intent rows whose started stamp cannot expire them by TTL
+    path = str(tmp_path / "pi-agents.jsonl")
+    rows = [
+        {"session": "missing", "pid": None, "status": "pending-dispatch"},
+        {
+            "session": "garbled",
+            "pid": None,
+            "status": "pending-dispatch",
+            "started": "not-a-timestamp",
+        },
+    ]
+    _write(path, rows)
+
+    # when
+    swept = registry_log.sweep_stale_intents(path, now_ts=2_000_000_000)
+
+    # then
+    assert swept == 0, swept
+    assert _rows(path) == rows, _rows(path)
+
+
+def test_sweep_counts_dropped_intents_and_never_drops_non_pending_rows(tmp_path):
+    # given two stale intents, a fresh intent, and a non-pending row
+    path = str(tmp_path / "pi-agents.jsonl")
+    old_started = _stamp(25 * 3600)
+    stale_by_ttl = {
+        "session": "old",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": old_started,
+    }
+    stale_by_terminal = {
+        "session": "superseded",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": _stamp(60),
+    }
+    done = {"session": "superseded", "pid": 111, "status": "done", "started": _stamp(30)}
+    fresh = {
+        "session": "fresh",
+        "pid": None,
+        "status": "pending-dispatch",
+        "started": _stamp(30),
+    }
+    running = {"session": "other", "pid": 222, "status": "running", "started": old_started}
+    _write(path, [stale_by_ttl, stale_by_terminal, done, fresh, running])
+
+    # when
+    swept = registry_log.sweep_stale_intents(path)
+
+    # then
+    assert swept == 2, swept
+    assert _rows(path) == [done, fresh, running], _rows(path)
+
+    # and a sweep on the now-clean ledger returns 0
+    assert registry_log.sweep_stale_intents(path) == 0
+
+
+def test_sweep_leaves_clean_ledger_untouched(tmp_path):
+    # given a ledger holding only non-pending rows
+    path = str(tmp_path / "pi-agents.jsonl")
+    _write(path, [{"session": "done", "pid": 333, "status": "done", "started": _stamp(60)}])
+    before = os.stat(path).st_mtime_ns
+
+    # when
+    swept = registry_log.sweep_stale_intents(path)
+
+    # then
+    assert swept == 0, swept
+    assert os.stat(path).st_mtime_ns == before
+
+
+def test_list_sweeps_stale_intents_and_names_the_count(tmp_path):
+    # given a registry with a TTL-stale intent, a superseded intent, a fresh one
+    ledger = str(tmp_path / "pi-agents.jsonl")
+    p.REGISTRY_PATH = ledger
+    _write(
+        ledger,
+        [
+            {
+                "session": "old",
+                "pid": None,
+                "status": "pending-dispatch",
+                "started": _stamp(25 * 3600),
+            },
+            {
+                "session": "superseded",
+                "pid": None,
+                "status": "pending-dispatch",
+                "started": _stamp(7200),
+            },
+            {
+                "session": "superseded",
+                "pid": 111,
+                "status": "done",
+                "started": _stamp(3600),
+            },
+            {
+                "session": "fresh",
+                "pid": None,
+                "status": "pending-dispatch",
+                "started": _stamp(30),
+            },
+        ],
+    )
+
+    # when
+    first = p._pi_manage_impl("list")
+    second = p._pi_manage_impl("list")
+
+    # then
+    assert first["swept"] == 2, first
+    assert first["reconciled"].startswith("reconciled: 0 orphaned rows"), first
+    assert "swept" not in second, second
+    assert sorted(a["session"] for a in first["agents"]) == ["fresh", "superseded"], first
 
 
 def test_list_orphans_dead_rows_and_names_the_count(tmp_path):
