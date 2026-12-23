@@ -74,7 +74,7 @@ def wait_answer(session_id, timeout_s, poll_s):
 
 def list_agents(only_running):
     """Heal the ledger, then answer every registry row with its live facts."""
-    reconcile_note = runtime.reconcile_registry()
+    reconcile_note, swept = runtime.reconcile_registry()
     agents = runtime.read_registry()
     if only_running:
         agents = [e for e in agents if e.get("status") == "running" and pid_alive(e.get("pid"))]
@@ -96,9 +96,14 @@ def list_agents(only_running):
         if wait_finished(agent):
             agent["tree"] = tree_summary(agent.get("cwd"), agent.get("base"))
     agents.sort(key=lambda e: e.get("started", ""), reverse=True)
-    report = {"agents": agents}
+    return _with_heal_report({"agents": agents}, reconcile_note, swept)
+
+
+def _with_heal_report(report, reconcile_note, swept):
     if reconcile_note:
         report["reconciled"] = reconcile_note
+    if swept:
+        report["swept"] = swept
     return report
 
 
